@@ -1,0 +1,28 @@
+# Archivos sensibles
+config.php
+.env
+
+# Archivos temporales
+*.log
+*.tmp
+*.bak
+*.swp
+
+# IDE y editores
+.vscode/
+.idea/
+*.sublime-*
+
+# Dependencias (si se usa Composer/Laravel)
+vendor/
+node_modules/
+
+# OS
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Archivos de desarrollo
+test.php
+test_products.php
+setup.php
