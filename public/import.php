@@ -1,6 +1,9 @@
 <?php
 session_start();
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../vendor/autoload.php';
+
+use PhpOffice\PhpSpreadsheet\IOFactory;
 
 // Verificar ruta protegida
 $requestUri = $_SERVER['REQUEST_URI'];
@@ -41,7 +44,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['file'])) {
                     throw new Exception('El archivo está vacío o no tiene un formato válido.');
                 }
 
-                $db->exec("TRUNCATE TABLE products");
+                // Obtener productos existentes de la DB agrupados por código (normalizados)
+                $existingByCode = [];
+                $stmt = $db->query("SELECT id, codigo FROM products");
+                while ($row = $stmt->fetch()) {
+                    if (!empty($row['codigo'])) {
+                        $normalizedCode = trim((string)$row['codigo']);
+                        if ($normalizedCode !== '') {
+                            $existingByCode[$normalizedCode] = (int)$row['id'];
+                        }
+                    }
+                }
+
+                // Recolectar códigos del Excel (normalizados)
+                $excelCodes = [];
+                foreach ($data as $row) {
+                    if (!empty($row['codigo'])) {
+                        $excelCodes[] = trim((string)$row['codigo']);
+                    }
+                }
+
+                $inserted = 0;
+                $updated = 0;
+                $deleted = 0;
 
                 foreach ($data as $index => $row) {
                     if (empty($row['nombre']) && empty($row['codigo'])) {
@@ -58,21 +83,54 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['file'])) {
                         continue;
                     }
 
-                    $stmt = $db->prepare("INSERT INTO products (codigo, nombre, precio_unidad, precio_mayor, created_at, updated_at) VALUES (?, ?, ?, ?, NOW(), NOW())");
-                    $stmt->execute([
-                        $row['codigo'] ?? null,
-                        $row['nombre'],
-                        $row['precio_unidad'],
-                        isset($row['precio_mayor']) && is_numeric($row['precio_mayor']) ? $row['precio_mayor'] : null
-                    ]);
+                    $codigo = $row['codigo'] ?? null;
+                    $codigoNormalized = $codigo !== null ? trim((string)$codigo) : null;
 
-                    $imported++;
+                    if ($codigoNormalized && isset($existingByCode[$codigoNormalized])) {
+                        // Actualizar producto existente (preserva imagen)
+                        $stmt = $db->prepare("UPDATE products SET codigo = ?, nombre = ?, precio_unidad = ?, precio_mayor = ?, updated_at = NOW() WHERE id = ?");
+                        $stmt->execute([
+                            $codigoNormalized,
+                            $row['nombre'],
+                            $row['precio_unidad'],
+                            isset($row['precio_mayor']) && is_numeric($row['precio_mayor']) ? $row['precio_mayor'] : null,
+                            $existingByCode[$codigoNormalized]
+                        ]);
+                        $updated++;
+                    } else {
+                        // Insertar producto nuevo
+                        $stmt = $db->prepare("INSERT INTO products (codigo, nombre, precio_unidad, precio_mayor, created_at, updated_at) VALUES (?, ?, ?, ?, NOW(), NOW())");
+                        $stmt->execute([
+                            $codigoNormalized,
+                            $row['nombre'],
+                            $row['precio_unidad'],
+                            isset($row['precio_mayor']) && is_numeric($row['precio_mayor']) ? $row['precio_mayor'] : null
+                        ]);
+                        $inserted++;
+                    }
+                }
+
+                // Eliminar productos que ya no están en el Excel
+                if (!empty($existingByCode)) {
+                    $codesToDelete = array_diff(array_keys($existingByCode), $excelCodes);
+                    if (!empty($codesToDelete)) {
+                        $placeholders = implode(',', array_fill(0, count($codesToDelete), '?'));
+                        $stmt = $db->prepare("DELETE FROM products WHERE codigo IN ($placeholders)");
+                        $stmt->execute(array_values($codesToDelete));
+                        $deleted = $stmt->rowCount();
+                    }
+                }
+
+                $totalProcessed = $inserted + $updated;
+                $summary = "Se procesaron {$totalProcessed} productos: {$inserted} nuevos, {$updated} actualizados";
+                if ($deleted > 0) {
+                    $summary .= ", {$deleted} eliminados";
                 }
 
                 if (!empty($errors)) {
-                    $error = "Se importaron {$imported} productos, pero hubo errores:<br>" . implode('<br>', $errors);
+                    $error = "{$summary}, pero hubo errores:<br>" . implode('<br>', $errors);
                 } else {
-                    $message = "Se importaron {$imported} productos correctamente.";
+                    $message = "{$summary} correctamente.";
                 }
 
             } catch (Exception $e) {
@@ -102,50 +160,25 @@ function readCSV($path) {
 function readExcel($path) {
     $data = [];
 
-    // Para archivos .xlsx (formato ZIP)
-    if (class_exists('ZipArchive')) {
-        $zip = new ZipArchive;
-        if ($zip->open($path) === TRUE) {
-            $xml = simplexml_load_string($zip->getFromName('xl/sharedStrings.xml'));
-            $strings = [];
-            if ($xml) {
-                foreach ($xml->si as $val) {
-                    $strings[] = (string)$val->t;
-                }
-            }
+    try {
+        $spreadsheet = IOFactory::load($path);
+        $worksheet = $spreadsheet->getActiveSheet();
+        $rows = $worksheet->toArray();
 
-            $sheet = simplexml_load_string($zip->getFromName('xl/worksheets/sheet1.xml'));
-            $zip->close();
+        if (empty($rows)) {
+            return $data;
+        }
 
-            if ($sheet) {
-                $rows = $sheet->sheetData->row;
-                $header = null;
+        $header = array_map('trim', array_shift($rows));
 
-                foreach ($rows as $row) {
-                    $cells = [];
-                    $colIndex = 0;
-                    foreach ($row->c as $cell) {
-                        $value = (string)$cell->v;
-
-                        // Si es referencia a string compartido
-                        if ((string)$cell['t'] === 's') {
-                            $value = $strings[(int)$value] ?? '';
-                        }
-
-                        $cells[$colIndex] = trim($value);
-                        $colIndex++;
-                    }
-
-                    if ($header === null) {
-                        $header = $cells;
-                    } else {
-                        if (count($cells) === count($header)) {
-                            $data[] = array_combine($header, $cells);
-                        }
-                    }
-                }
+        foreach ($rows as $row) {
+            $row = array_map(fn($v) => trim((string)$v), $row);
+            if (count($row) === count($header)) {
+                $data[] = array_combine($header, $row);
             }
         }
+    } catch (\Exception $e) {
+        throw new Exception('Error al leer el archivo Excel: ' . $e->getMessage());
     }
 
     return $data;

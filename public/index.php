@@ -33,9 +33,13 @@ function renderProductCards($products) {
 
     $html = '<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">';
     foreach ($products as $product) {
+        $imageHtml = !empty($product['imagen'])
+            ? '<img src="image.php?id=' . $product['id'] . '" alt="' . htmlspecialchars($product['nombre']) . '" class="w-full h-full object-contain">'
+            : '<span class="material-symbols-outlined text-6xl text-blue-200">inventory_2</span>';
+
         $html .= '<div class="bg-white rounded-[20px] p-4 md:p-6 flex flex-col gap-4 shadow-[0_2px_8px_rgba(0,0,0,0.06)] border border-gray-200 hover:border-blue-300 transition-colors">
-                    <div class="w-full h-48 md:h-56 rounded-[16px] overflow-hidden bg-gray-100 flex items-center justify-center">
-                        <span class="material-symbols-outlined text-6xl text-blue-200">inventory_2</span>
+                    <div class="w-full h-48 md:h-56 rounded-[16px] overflow-hidden bg-gray-100 flex items-center justify-center relative">
+                        ' . $imageHtml . '
                     </div>
                     <div class="flex flex-col gap-1">
                         <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">' . ($product['codigo'] ? htmlspecialchars($product['codigo']) : 'N/A') . '</span>
@@ -126,12 +130,6 @@ function renderProductCards($products) {
             </p>
         </div>
     </main>
-
-    <!-- FAB Button -->
-    <button class="fixed bottom-8 right-8 bg-blue-700 text-white rounded-full p-4 shadow-xl flex items-center gap-2 hover:bg-blue-800 active:scale-95 transition-all">
-        <span class="material-symbols-outlined text-2xl" style="font-variation-settings: 'FILL' 1;">qr_code_scanner</span>
-        <span class="font-bold pr-2">Escanear</span>
-    </button>
 
     <script>
         let searchTimeout;
